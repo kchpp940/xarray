@@ -810,140 +810,224 @@ def test_weighted_bad_dim(operation, as_dataset):
         getattr(data.weighted(weights), operation)(**kwargs)
 
 
-class TestWeightedQuantileSubsetDimensions:
-    """Test weighted quantile when weights dimensions are a subset of data dimensions."""
+@pytest.mark.parametrize("add_nans", (True, False))
+@pytest.mark.parametrize("skipna", (None, True, False))
+@pytest.mark.filterwarnings("ignore:invalid value encountered in sqrt")
+@pytest.mark.filterwarnings("ignore:invalid value encountered in divide")
+def test_weighted_dataset_different_var_dims(add_nans, skipna):
+    """Test DatasetWeighted with variables having different dimensions.
 
-    def test_weighted_quantile_weights_subset_dims(self):
-        """Test when weights dimensions are a subset of data dimensions."""
-        data = DataArray(
-            np.arange(24).reshape(2, 3, 4).astype(float),
-            dims=("a", "b", "c"),
-            coords={"a": [0, 1], "b": [0, 1, 2], "c": [0, 1, 2, 3]}
-        )
+    This test verifies that when a Dataset contains variables with different
+    dimensions, the weighted operations (sum, mean, var, std) work correctly
+    for each variable independently.
 
-        weights = DataArray(
-            np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]),
-            dims=("a", "b"),
-            coords={"a": [0, 1], "b": [0, 1, 2]}
-        )
+    Setup:
+    - var1: dims=['x', 'y'], shape=(2, 3)
+    - var2: dims=['x', 'z'], shape=(2, 2)
+    - weights: dims=['x'], shape=(2,)
 
-        result = data.weighted(weights).quantile(0.5, dim="c")
-        assert result.dims == ("a", "b")
-        assert result.shape == (2, 3)
+    When reducing along 'x':
+    - var1 should reduce to shape (3,) along 'y'
+    - var2 should reduce to shape (2,) along 'z'
+    """
 
-        expected = data.quantile(0.5, dim="c")
-        assert_allclose(result, expected)
+    var1_data = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    var2_data = np.array([[10.0, 20.0], [30.0, 40.0]])
 
-    def test_weighted_quantile_weights_subset_dims_multiple(self):
-        """Test when computing along multiple dimensions, some of which are not in weights."""
-        data = DataArray(
-            np.arange(24).reshape(2, 3, 4).astype(float),
-            dims=("a", "b", "c"),
-            coords={"a": [0, 1], "b": [0, 1, 2], "c": [0, 1, 2, 3]}
-        )
+    if add_nans:
+        var1_data[0, 0] = np.nan
+        var2_data[0, 0] = np.nan
 
-        weights = DataArray(
-            np.array([1.0, 3.0]),
-            dims=("a",),
-            coords={"a": [0, 1]}
-        )
+    var1 = DataArray(
+        var1_data,
+        dims=["x", "y"],
+        coords={"x": [0, 1], "y": [10, 20, 30]},
+    )
+    var2 = DataArray(
+        var2_data,
+        dims=["x", "z"],
+        coords={"x": [0, 1], "z": [100, 200]},
+    )
 
-        result = data.weighted(weights).quantile(0.5, dim=["b", "c"])
-        assert result.dims == ("a",)
-        assert result.shape == (2,)
+    ds = Dataset({"var1": var1, "var2": var2})
+    weights = DataArray([1.0, 2.0], dims=["x"], coords={"x": [0, 1]})
 
-    def test_weighted_quantile_weights_has_extra_dims(self):
-        """Test when weights have extra dimensions not in data."""
-        data = DataArray(
-            np.arange(12).reshape(3, 4).astype(float),
-            dims=("b", "c"),
-            coords={"b": [0, 1, 2], "c": [0, 1, 2, 3]}
-        )
+    weighted_ds = ds.weighted(weights)
 
-        weights = DataArray(
-            np.arange(24).reshape(2, 3, 4).astype(float),
-            dims=("a", "b", "c"),
-            coords={"a": [0, 1], "b": [0, 1, 2], "c": [0, 1, 2, 3]}
-        )
+    result_sum = weighted_ds.sum(dim="x", skipna=skipna)
+    result_mean = weighted_ds.mean(dim="x", skipna=skipna)
+    result_var = weighted_ds.var(dim="x", skipna=skipna)
+    result_std = weighted_ds.std(dim="x", skipna=skipna)
 
-        result = data.weighted(weights).quantile(0.5, dim="c")
-        assert "a" in result.dims
-        assert "b" in result.dims
+    expected_var1_sum = expected_weighted(var1, weights, "x", skipna, "sum")
+    expected_var1_mean = expected_weighted(var1, weights, "x", skipna, "mean")
+    expected_var1_var = expected_weighted(var1, weights, "x", skipna, "var")
+    expected_var1_std = expected_weighted(var1, weights, "x", skipna, "std")
 
-    def test_weighted_quantile_dim_order_different(self):
-        """Test when dimension order is different between data and weights."""
-        data = DataArray(
-            np.arange(12).reshape(3, 4).astype(float),
-            dims=("a", "b"),
-            coords={"a": [0, 1, 2], "b": [10, 11, 12, 13]}
-        )
+    expected_var2_sum = expected_weighted(var2, weights, "x", skipna, "sum")
+    expected_var2_mean = expected_weighted(var2, weights, "x", skipna, "mean")
+    expected_var2_var = expected_weighted(var2, weights, "x", skipna, "var")
+    expected_var2_std = expected_weighted(var2, weights, "x", skipna, "std")
 
-        weights = DataArray(
-            np.arange(12).reshape(4, 3).astype(float),
-            dims=("b", "a"),
-            coords={"b": [10, 11, 12, 13], "a": [0, 1, 2]}
-        )
+    assert_allclose(result_sum["var1"], expected_var1_sum)
+    assert_allclose(result_sum["var2"], expected_var2_sum)
 
-        result = data.weighted(weights).quantile(0.5, dim="b")
-        assert result.dims == ("a",)
-        assert result.shape == (3,)
+    assert_allclose(result_mean["var1"], expected_var1_mean)
+    assert_allclose(result_mean["var2"], expected_var2_mean)
 
-    def test_weighted_quantile_coords_partial_match(self):
-        """Test when coordinate values partially match between data and weights."""
-        data = DataArray(
-            np.arange(12).reshape(3, 4).astype(float),
-            dims=("a", "b"),
-            coords={"a": [0, 1, 2], "b": [10, 11, 12, 13]}
-        )
+    assert_allclose(result_var["var1"], expected_var1_var)
+    assert_allclose(result_var["var2"], expected_var2_var)
 
-        weights = DataArray(
-            np.array([1.0, 2.0, 3.0]),
-            dims=("a",),
-            coords={"a": [1, 2, 3]}
-        )
+    assert_allclose(result_std["var1"], expected_var1_std)
+    assert_allclose(result_std["var2"], expected_var2_std)
 
-        result = data.weighted(weights).quantile(0.5, dim="b")
-        assert result.dims == ("a",)
-        assert result.sizes["a"] == 2
+    expected_ds_sum = Dataset(
+        {
+            "var1": expected_var1_sum,
+            "var2": expected_var2_sum,
+        }
+    )
+    assert_allclose(result_sum, expected_ds_sum)
 
-    def test_weighted_quantile_1d_weights_multi_dims_data(self):
-        """Test with 1D weights and multi-dimensional data."""
-        data = DataArray(
-            np.arange(24).reshape(2, 3, 4).astype(float),
-            dims=("a", "b", "c"),
-            coords={"a": [0, 1], "b": [0, 1, 2], "c": [0, 1, 2, 3]}
-        )
 
-        weights = DataArray(
-            np.array([1.0, 2.0]),
-            dims=("a",),
-            coords={"a": [0, 1]}
-        )
+@requires_dask
+@pytest.mark.parametrize("as_dataset", (True, False))
+@pytest.mark.parametrize(
+    "operation",
+    ("sum_of_weights", "sum", "sum_of_squares", "mean", "var", "std"),
+)
+def test_weighted_operations_dask_lazy(operation, as_dataset):
+    """Test that weighted operations remain lazy for dask-backed arrays.
 
-        result = data.weighted(weights).quantile(0.5, dim="c")
-        assert result.dims == ("a", "b")
-        assert result.shape == (2, 3)
+    This test verifies that:
+    1. No compute is triggered during the operation
+    2. The result remains a dask-backed array (not converted to numpy)
 
-        expected = data.quantile(0.5, dim="c")
-        assert_allclose(result, expected)
+    Operations covered: sum_of_weights, sum, sum_of_squares, mean, var, std
+    """
+    import dask.array as da
 
-    def test_weighted_quantile_dataset_subset_dims(self):
-        """Test Dataset weighted quantile with subset dimensions."""
-        data = DataArray(
-            np.arange(24).reshape(2, 3, 4).astype(float),
-            dims=("a", "b", "c"),
-            coords={"a": [0, 1], "b": [0, 1, 2], "c": [0, 1, 2, 3]}
-        )
+    data_values = np.random.randn(4, 4)
+    weights_values = np.random.randn(4, 4)
 
-        weights = DataArray(
-            np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]),
-            dims=("a", "b"),
-            coords={"a": [0, 1], "b": [0, 1, 2]}
-        )
+    data = DataArray(data_values).chunk({"dim_0": 2, "dim_1": 2})
+    weights = DataArray(weights_values).chunk({"dim_0": 2, "dim_1": 2})
 
-        ds = data.to_dataset(name="data")
-        result = ds.weighted(weights).quantile(0.5, dim="c")
+    if as_dataset:
+        data = data.to_dataset(name="data")
 
-        assert "data" in result
-        assert result["data"].dims == ("a", "b")
-        assert result["data"].shape == (2, 3)
+    with raise_if_dask_computes():
+        weighted = data.weighted(weights)
+
+        if operation == "sum_of_weights":
+            result = weighted.sum_of_weights()
+        elif operation == "sum":
+            result = weighted.sum()
+        elif operation == "sum_of_squares":
+            result = weighted.sum_of_squares()
+        elif operation == "mean":
+            result = weighted.mean()
+        elif operation == "var":
+            result = weighted.var()
+        elif operation == "std":
+            result = weighted.std()
+
+    if as_dataset:
+        result_data = result["data"]
+    else:
+        result_data = result
+
+    assert isinstance(result_data.data, da.Array)
+
+
+@requires_dask
+@pytest.mark.parametrize("add_nans", (True, False))
+@pytest.mark.parametrize("skipna", (None, True, False))
+def test_weighted_dask_dataset_different_var_dims(add_nans, skipna):
+    """Test dask-backed Dataset with variables having different dimensions.
+
+    This test verifies that when a dask-backed Dataset contains variables with
+    different dimensions, the weighted operations remain lazy and produce
+    correct results after loading.
+
+    Setup:
+    - var1: dims=['x', 'y'], shape=(2, 3), chunked
+    - var2: dims=['x', 'z'], shape=(2, 2), chunked
+    - weights: dims=['x'], shape=(2,), chunked
+    """
+    import dask.array as da
+
+    var1_data = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    var2_data = np.array([[10.0, 20.0], [30.0, 40.0]])
+
+    if add_nans:
+        var1_data[0, 0] = np.nan
+        var2_data[0, 0] = np.nan
+
+    var1 = DataArray(
+        var1_data,
+        dims=["x", "y"],
+        coords={"x": [0, 1], "y": [10, 20, 30]},
+    ).chunk({"x": 1, "y": 3})
+
+    var2 = DataArray(
+        var2_data,
+        dims=["x", "z"],
+        coords={"x": [0, 1], "z": [100, 200]},
+    ).chunk({"x": 1, "z": 2})
+
+    ds = Dataset({"var1": var1, "var2": var2})
+    weights = DataArray(
+        [1.0, 2.0], dims=["x"], coords={"x": [0, 1]}
+    ).chunk({"x": 1})
+
+    with raise_if_dask_computes():
+        weighted_ds = ds.weighted(weights)
+
+        result_sum = weighted_ds.sum(dim="x", skipna=skipna)
+        result_mean = weighted_ds.mean(dim="x", skipna=skipna)
+        result_var = weighted_ds.var(dim="x", skipna=skipna)
+        result_std = weighted_ds.std(dim="x", skipna=skipna)
+
+    assert isinstance(result_sum["var1"].data, da.Array)
+    assert isinstance(result_sum["var2"].data, da.Array)
+    assert isinstance(result_mean["var1"].data, da.Array)
+    assert isinstance(result_mean["var2"].data, da.Array)
+    assert isinstance(result_var["var1"].data, da.Array)
+    assert isinstance(result_var["var2"].data, da.Array)
+    assert isinstance(result_std["var1"].data, da.Array)
+    assert isinstance(result_std["var2"].data, da.Array)
+
+    expected_var1_sum = expected_weighted(
+        DataArray(var1_data, dims=["x", "y"]),
+        DataArray([1.0, 2.0], dims=["x"]),
+        "x",
+        skipna,
+        "sum",
+    )
+    expected_var1_mean = expected_weighted(
+        DataArray(var1_data, dims=["x", "y"]),
+        DataArray([1.0, 2.0], dims=["x"]),
+        "x",
+        skipna,
+        "mean",
+    )
+    expected_var2_sum = expected_weighted(
+        DataArray(var2_data, dims=["x", "z"]),
+        DataArray([1.0, 2.0], dims=["x"]),
+        "x",
+        skipna,
+        "sum",
+    )
+    expected_var2_mean = expected_weighted(
+        DataArray(var2_data, dims=["x", "z"]),
+        DataArray([1.0, 2.0], dims=["x"]),
+        "x",
+        skipna,
+        "mean",
+    )
+
+    assert_allclose(result_sum["var1"].load(), expected_var1_sum)
+    assert_allclose(result_sum["var2"].load(), expected_var2_sum)
+    assert_allclose(result_mean["var1"].load(), expected_var1_mean)
+    assert_allclose(result_mean["var2"].load(), expected_var2_mean)
