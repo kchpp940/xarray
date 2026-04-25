@@ -808,3 +808,142 @@ def test_weighted_bad_dim(operation, as_dataset):
         ),
     ):
         getattr(data.weighted(weights), operation)(**kwargs)
+
+
+class TestWeightedQuantileSubsetDimensions:
+    """Test weighted quantile when weights dimensions are a subset of data dimensions."""
+
+    def test_weighted_quantile_weights_subset_dims(self):
+        """Test when weights dimensions are a subset of data dimensions."""
+        data = DataArray(
+            np.arange(24).reshape(2, 3, 4).astype(float),
+            dims=("a", "b", "c"),
+            coords={"a": [0, 1], "b": [0, 1, 2], "c": [0, 1, 2, 3]}
+        )
+
+        weights = DataArray(
+            np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]),
+            dims=("a", "b"),
+            coords={"a": [0, 1], "b": [0, 1, 2]}
+        )
+
+        result = data.weighted(weights).quantile(0.5, dim="c")
+        assert result.dims == ("a", "b")
+        assert result.shape == (2, 3)
+
+        expected = data.quantile(0.5, dim="c")
+        assert_allclose(result, expected)
+
+    def test_weighted_quantile_weights_subset_dims_multiple(self):
+        """Test when computing along multiple dimensions, some of which are not in weights."""
+        data = DataArray(
+            np.arange(24).reshape(2, 3, 4).astype(float),
+            dims=("a", "b", "c"),
+            coords={"a": [0, 1], "b": [0, 1, 2], "c": [0, 1, 2, 3]}
+        )
+
+        weights = DataArray(
+            np.array([1.0, 3.0]),
+            dims=("a",),
+            coords={"a": [0, 1]}
+        )
+
+        result = data.weighted(weights).quantile(0.5, dim=["b", "c"])
+        assert result.dims == ("a",)
+        assert result.shape == (2,)
+
+    def test_weighted_quantile_weights_has_extra_dims(self):
+        """Test when weights have extra dimensions not in data."""
+        data = DataArray(
+            np.arange(12).reshape(3, 4).astype(float),
+            dims=("b", "c"),
+            coords={"b": [0, 1, 2], "c": [0, 1, 2, 3]}
+        )
+
+        weights = DataArray(
+            np.arange(24).reshape(2, 3, 4).astype(float),
+            dims=("a", "b", "c"),
+            coords={"a": [0, 1], "b": [0, 1, 2], "c": [0, 1, 2, 3]}
+        )
+
+        result = data.weighted(weights).quantile(0.5, dim="c")
+        assert "a" in result.dims
+        assert "b" in result.dims
+
+    def test_weighted_quantile_dim_order_different(self):
+        """Test when dimension order is different between data and weights."""
+        data = DataArray(
+            np.arange(12).reshape(3, 4).astype(float),
+            dims=("a", "b"),
+            coords={"a": [0, 1, 2], "b": [10, 11, 12, 13]}
+        )
+
+        weights = DataArray(
+            np.arange(12).reshape(4, 3).astype(float),
+            dims=("b", "a"),
+            coords={"b": [10, 11, 12, 13], "a": [0, 1, 2]}
+        )
+
+        result = data.weighted(weights).quantile(0.5, dim="b")
+        assert result.dims == ("a",)
+        assert result.shape == (3,)
+
+    def test_weighted_quantile_coords_partial_match(self):
+        """Test when coordinate values partially match between data and weights."""
+        data = DataArray(
+            np.arange(12).reshape(3, 4).astype(float),
+            dims=("a", "b"),
+            coords={"a": [0, 1, 2], "b": [10, 11, 12, 13]}
+        )
+
+        weights = DataArray(
+            np.array([1.0, 2.0, 3.0]),
+            dims=("a",),
+            coords={"a": [1, 2, 3]}
+        )
+
+        result = data.weighted(weights).quantile(0.5, dim="b")
+        assert result.dims == ("a",)
+        assert result.sizes["a"] == 2
+
+    def test_weighted_quantile_1d_weights_multi_dims_data(self):
+        """Test with 1D weights and multi-dimensional data."""
+        data = DataArray(
+            np.arange(24).reshape(2, 3, 4).astype(float),
+            dims=("a", "b", "c"),
+            coords={"a": [0, 1], "b": [0, 1, 2], "c": [0, 1, 2, 3]}
+        )
+
+        weights = DataArray(
+            np.array([1.0, 2.0]),
+            dims=("a",),
+            coords={"a": [0, 1]}
+        )
+
+        result = data.weighted(weights).quantile(0.5, dim="c")
+        assert result.dims == ("a", "b")
+        assert result.shape == (2, 3)
+
+        expected = data.quantile(0.5, dim="c")
+        assert_allclose(result, expected)
+
+    def test_weighted_quantile_dataset_subset_dims(self):
+        """Test Dataset weighted quantile with subset dimensions."""
+        data = DataArray(
+            np.arange(24).reshape(2, 3, 4).astype(float),
+            dims=("a", "b", "c"),
+            coords={"a": [0, 1], "b": [0, 1, 2], "c": [0, 1, 2, 3]}
+        )
+
+        weights = DataArray(
+            np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]),
+            dims=("a", "b"),
+            coords={"a": [0, 1], "b": [0, 1, 2]}
+        )
+
+        ds = data.to_dataset(name="data")
+        result = ds.weighted(weights).quantile(0.5, dim="c")
+
+        assert "data" in result
+        assert result["data"].dims == ("a", "b")
+        assert result["data"].shape == (2, 3)

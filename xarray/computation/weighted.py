@@ -92,6 +92,7 @@ _WEIGHTED_QUANTILE_DOCSTRING_TEMPLATE = """
         Quantile to compute, which must be between 0 and 1 inclusive.
     dim : str or sequence of str, optional
         Dimension(s) over which to apply the weighted ``quantile``.
+        If not specified, reduces over all dimensions.
     skipna : bool, optional
         If True, skip missing values (as marked by NaN). By default, only
         skips missing values for float dtypes; other dtypes either do not
@@ -116,6 +117,71 @@ _WEIGHTED_QUANTILE_DOCSTRING_TEMPLATE = """
     -----
     Returns NaN if the ``weights`` sum to 0.0 along the reduced
     dimension(s).
+
+    This method supports flexible alignment between data and weights:
+
+    - **Subset dimensions**: Weights can have fewer dimensions than data.
+      When computing along a dimension not present in weights, the weight
+      values are broadcast across that dimension (i.e., all values along
+      that dimension receive the same weight).
+
+    - **Extra dimensions**: Weights can have additional dimensions not present
+      in data. These dimensions are preserved in the output, allowing for
+      vectorized computation over multiple weight configurations.
+
+    - **Dimension order independence**: Data and weights are aligned by
+      dimension name, not by axis order. This means dimensions can be in
+      different orders in the two arrays.
+
+    - **Partial coordinate alignment**: When coordinate values differ between
+      data and weights for a shared dimension, only the intersection of
+      coordinate values is used (inner join).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import xarray as xr
+
+    Basic usage with matching dimensions:
+
+    >>> data = xr.DataArray([1.0, 2.0, 3.0, 4.0], dims=["x"])
+    >>> weights = xr.DataArray([1.0, 2.0, 1.0, 2.0], dims=["x"])
+    >>> data.weighted(weights).quantile(0.5, dim="x")
+    <xarray.DataArray ()>
+    array(2.5)
+    Coordinates:
+        quantile  float64 0.5
+
+    Weights with subset dimensions (broadcasting):
+
+    >>> data = xr.DataArray(
+    ...     np.arange(8).reshape(2, 4).astype(float),
+    ...     dims=["x", "y"],
+    ...     coords=dict(x=[0, 1], y=[0, 1, 2, 3])
+    ... )
+    >>> weights = xr.DataArray([1.0, 3.0], dims=["x"])
+    >>> data.weighted(weights).quantile(0.5, dim="y")
+    <xarray.DataArray (x: 2)>
+    array([1.5, 5.5])
+    Coordinates:
+      * x         (x) int64 0 1
+        quantile  float64 0.5
+
+    Different dimension orders:
+
+    >>> data = xr.DataArray(np.arange(12).reshape(3, 4), dims=["x", "y"])
+    >>> weights = xr.DataArray(np.arange(12).reshape(4, 3), dims=["y", "x"])
+    >>> # Dimensions are aligned by name, not by position
+    >>> result = data.weighted(weights).quantile(0.5, dim="x")
+
+    With Dataset:
+
+    >>> ds = xr.Dataset(dict(
+    ...     var1=(["x", "y"], np.random.rand(2, 4)),
+    ...     var2=(["x", "y"], np.random.rand(2, 4))
+    ... ))
+    >>> weights = xr.DataArray([1.0, 2.0], dims=["x"])
+    >>> result = ds.weighted(weights).quantile(0.5, dim="y")
 
     References
     ----------
