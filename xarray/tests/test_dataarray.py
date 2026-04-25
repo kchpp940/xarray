@@ -3048,6 +3048,34 @@ class TestDataArray:
         actual = array.where([True, False])
         assert_identical(actual, expected)
 
+    def test_where_dim_order_alignment(self) -> None:
+        da = DataArray(
+            np.array([[1, 2], [4, 5], [7, 8]]),
+            dims=("y", "x"),
+            coords={"y": [10, 20, 30], "x": [1, 2]},
+        )
+        cond = DataArray(
+            np.array([[True, False, False], [False, True, False]]),
+            dims=("x", "y"),
+            coords={"x": [1, 2], "y": [10, 20, 30]},
+        )
+        cond_transposed = cond.transpose("y", "x")
+
+        result = da.where(cond)
+        result_transposed = da.where(cond_transposed)
+
+        expected_values = np.array([[1.0, np.nan], [np.nan, 5.0], [np.nan, np.nan]])
+        assert_identical(result, result_transposed)
+        np.testing.assert_allclose(
+            np.nan_to_num(result.values),
+            np.nan_to_num(expected_values),
+            equal_nan=True,
+        )
+
+        result_drop = da.where(cond, drop=True)
+        assert result_drop.dims == ("y", "x")
+        assert result_drop.sizes == {"y": 2, "x": 2}
+
     def test_cumops(self) -> None:
         coords = {
             "x": [-1, -2],
