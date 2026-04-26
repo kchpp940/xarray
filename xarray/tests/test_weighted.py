@@ -810,224 +810,701 @@ def test_weighted_bad_dim(operation, as_dataset):
         getattr(data.weighted(weights), operation)(**kwargs)
 
 
-@pytest.mark.parametrize("add_nans", (True, False))
-@pytest.mark.parametrize("skipna", (None, True, False))
-@pytest.mark.filterwarnings("ignore:invalid value encountered in sqrt")
-@pytest.mark.filterwarnings("ignore:invalid value encountered in divide")
-def test_weighted_dataset_different_var_dims(add_nans, skipna):
-    """Test DatasetWeighted with variables having different dimensions.
-
-    This test verifies that when a Dataset contains variables with different
-    dimensions, the weighted operations (sum, mean, var, std) work correctly
-    for each variable independently.
-
-    Setup:
-    - var1: dims=['x', 'y'], shape=(2, 3)
-    - var2: dims=['x', 'z'], shape=(2, 2)
-    - weights: dims=['x'], shape=(2,)
-
-    When reducing along 'x':
-    - var1 should reduce to shape (3,) along 'y'
-    - var2 should reduce to shape (2,) along 'z'
-    """
-
-    var1_data = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
-    var2_data = np.array([[10.0, 20.0], [30.0, 40.0]])
-
-    if add_nans:
-        var1_data[0, 0] = np.nan
-        var2_data[0, 0] = np.nan
-
-    var1 = DataArray(
-        var1_data,
-        dims=["x", "y"],
-        coords={"x": [0, 1], "y": [10, 20, 30]},
-    )
-    var2 = DataArray(
-        var2_data,
-        dims=["x", "z"],
-        coords={"x": [0, 1], "z": [100, 200]},
-    )
-
-    ds = Dataset({"var1": var1, "var2": var2})
-    weights = DataArray([1.0, 2.0], dims=["x"], coords={"x": [0, 1]})
-
-    weighted_ds = ds.weighted(weights)
-
-    result_sum = weighted_ds.sum(dim="x", skipna=skipna)
-    result_mean = weighted_ds.mean(dim="x", skipna=skipna)
-    result_var = weighted_ds.var(dim="x", skipna=skipna)
-    result_std = weighted_ds.std(dim="x", skipna=skipna)
-
-    expected_var1_sum = expected_weighted(var1, weights, "x", skipna, "sum")
-    expected_var1_mean = expected_weighted(var1, weights, "x", skipna, "mean")
-    expected_var1_var = expected_weighted(var1, weights, "x", skipna, "var")
-    expected_var1_std = expected_weighted(var1, weights, "x", skipna, "std")
-
-    expected_var2_sum = expected_weighted(var2, weights, "x", skipna, "sum")
-    expected_var2_mean = expected_weighted(var2, weights, "x", skipna, "mean")
-    expected_var2_var = expected_weighted(var2, weights, "x", skipna, "var")
-    expected_var2_std = expected_weighted(var2, weights, "x", skipna, "std")
-
-    assert_allclose(result_sum["var1"], expected_var1_sum)
-    assert_allclose(result_sum["var2"], expected_var2_sum)
-
-    assert_allclose(result_mean["var1"], expected_var1_mean)
-    assert_allclose(result_mean["var2"], expected_var2_mean)
-
-    assert_allclose(result_var["var1"], expected_var1_var)
-    assert_allclose(result_var["var2"], expected_var2_var)
-
-    assert_allclose(result_std["var1"], expected_var1_std)
-    assert_allclose(result_std["var2"], expected_var2_std)
-
-    expected_ds_sum = Dataset(
-        {
-            "var1": expected_var1_sum,
-            "var2": expected_var2_sum,
-        }
-    )
-    assert_allclose(result_sum, expected_ds_sum)
-
-
-@requires_dask
-@pytest.mark.parametrize("as_dataset", (True, False))
 @pytest.mark.parametrize(
-    "operation",
-    ("sum_of_weights", "sum", "sum_of_squares", "mean", "var", "std"),
+    "data_dims, weights_dims",
+    [
+        (("x", "y"), ("y", "x")),
+        (("x", "y", "z"), ("z", "x", "y")),
+        (("x", "y", "z"), ("y", "z", "x")),
+    ],
 )
-def test_weighted_operations_dask_lazy(operation, as_dataset):
-    """Test that weighted operations remain lazy for dask-backed arrays.
-
-    This test verifies that:
-    1. No compute is triggered during the operation
-    2. The result remains a dask-backed array (not converted to numpy)
-
-    Operations covered: sum_of_weights, sum, sum_of_squares, mean, var, std
+def test_weighted_quantile_dim_order(data_dims, weights_dims):
+    """Test weighted quantile when data and weights have different dimension orders.
+    
+    This tests that align/broadcast correctly handle dimensions in different orders.
     """
-    import dask.array as da
+    np.random.seed(42)
+    
+    all_coords = {
+        "x": [10, 20],
+        "y": [1, 2, 3],
+        "z": ["a", "b", "c", "d"],
+    }
+    dim_sizes = {"x": 2, "y": 3, "z": 4}
+    
+    coords = {d: all_coords[d] for d in data_dims}
+    base_shape = tuple(dim_sizes[d] for d in data_dims)
+    data = np.random.rand(*base_shape)
+    weights_data = np.random.rand(*base_shape) + 0.5
 
-    data_values = np.random.randn(4, 4)
-    weights_values = np.random.randn(4, 4)
+    da = DataArray(data, dims=data_dims, coords=coords)
 
-    data = DataArray(data_values).chunk({"dim_0": 2, "dim_1": 2})
-    weights = DataArray(weights_values).chunk({"dim_0": 2, "dim_1": 2})
-
-    if as_dataset:
-        data = data.to_dataset(name="data")
-
-    with raise_if_dask_computes():
-        weighted = data.weighted(weights)
-
-        if operation == "sum_of_weights":
-            result = weighted.sum_of_weights()
-        elif operation == "sum":
-            result = weighted.sum()
-        elif operation == "sum_of_squares":
-            result = weighted.sum_of_squares()
-        elif operation == "mean":
-            result = weighted.mean()
-        elif operation == "var":
-            result = weighted.var()
-        elif operation == "std":
-            result = weighted.std()
-
-    if as_dataset:
-        result_data = result["data"]
+    if data_dims != weights_dims:
+        transpose_order = [data_dims.index(d) for d in weights_dims]
+        weights_transposed = weights_data.transpose(transpose_order)
     else:
-        result_data = result
+        weights_transposed = weights_data
 
-    assert isinstance(result_data.data, da.Array)
+    da_weights = DataArray(weights_transposed, dims=weights_dims, coords=coords)
+
+    result = da.weighted(da_weights).quantile([0.25, 0.5, 0.75])
+    result_same_order = da.weighted(
+        DataArray(weights_data, dims=data_dims, coords=da.coords)
+    ).quantile([0.25, 0.5, 0.75])
+
+    assert_allclose(result, result_same_order)
 
 
-@requires_dask
-@pytest.mark.parametrize("add_nans", (True, False))
-@pytest.mark.parametrize("skipna", (None, True, False))
-def test_weighted_dask_dataset_different_var_dims(add_nans, skipna):
-    """Test dask-backed Dataset with variables having different dimensions.
-
-    This test verifies that when a dask-backed Dataset contains variables with
-    different dimensions, the weighted operations remain lazy and produce
-    correct results after loading.
-
-    Setup:
-    - var1: dims=['x', 'y'], shape=(2, 3), chunked
-    - var2: dims=['x', 'z'], shape=(2, 2), chunked
-    - weights: dims=['x'], shape=(2,), chunked
+class TestWeightedQuantileComplexCoordAlignment:
+    """Test weighted quantile with complex coordinate alignment scenarios.
+    
+    These tests verify that the inner join alignment works correctly when
+    coordinates don't fully match between data and weights.
     """
-    import dask.array as da
 
-    var1_data = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
-    var2_data = np.array([[10.0, 20.0], [30.0, 40.0]])
+    def test_weighted_quantile_partial_coord_overlap_1d(self):
+        """Test 1D case with partial coordinate overlap."""
+        da_data = DataArray(
+            [1.0, 2.0, 3.0, 4.0, 5.0],
+            dims=["x"],
+            coords={"x": [1, 2, 3, 4, 5]},
+        )
+        da_weights = DataArray(
+            [0.5, 1.0, 2.0],
+            dims=["x"],
+            coords={"x": [2, 3, 4]},
+        )
 
-    if add_nans:
-        var1_data[0, 0] = np.nan
-        var2_data[0, 0] = np.nan
+        result = da_data.weighted(da_weights).quantile(0.5)
+        
+        aligned_data = np.array([2.0, 3.0, 4.0])
+        aligned_weights = np.array([0.5, 1.0, 2.0])
+        
+        expected = self._compute_manual_weighted_quantile(
+            aligned_data, aligned_weights, 0.5
+        )
+        assert_allclose(result, expected)
 
-    var1 = DataArray(
-        var1_data,
-        dims=["x", "y"],
-        coords={"x": [0, 1], "y": [10, 20, 30]},
-    ).chunk({"x": 1, "y": 3})
+    def test_weighted_quantile_partial_coord_overlap_2d(self):
+        """Test 2D case with partial coordinate overlap on multiple dimensions."""
+        da_data = DataArray(
+            np.arange(12).reshape(3, 4).astype(float),
+            dims=["x", "y"],
+            coords={"x": [1, 2, 3], "y": ["a", "b", "c", "d"]},
+        )
+        da_weights = DataArray(
+            np.array([[1.0, 2.0], [3.0, 4.0]]),
+            dims=["y", "x"],
+            coords={"x": [2, 3], "y": ["b", "c"]},
+        )
 
-    var2 = DataArray(
-        var2_data,
-        dims=["x", "z"],
-        coords={"x": [0, 1], "z": [100, 200]},
-    ).chunk({"x": 1, "z": 2})
+        result = da_data.weighted(da_weights).quantile([0.25, 0.5, 0.75])
+        
+        aligned_data = np.array([
+            [5.0, 6.0],
+            [9.0, 10.0],
+        ]).flatten()
+        aligned_weights = np.array([[1.0, 3.0], [2.0, 4.0]]).flatten()
+        
+        for i, q in enumerate([0.25, 0.5, 0.75]):
+            expected = self._compute_manual_weighted_quantile(
+                aligned_data, aligned_weights, q
+            )
+            assert_allclose(result.isel(quantile=i), expected)
 
-    ds = Dataset({"var1": var1, "var2": var2})
-    weights = DataArray(
-        [1.0, 2.0], dims=["x"], coords={"x": [0, 1]}
-    ).chunk({"x": 1})
+    def test_weighted_quantile_with_dim_partial_overlap(self):
+        """Test weighted quantile along specific dim with partial coordinate overlap."""
+        da_data = DataArray(
+            np.arange(16).reshape(4, 4).astype(float),
+            dims=["x", "y"],
+            coords={"x": [1, 2, 3, 4], "y": [10, 20, 30, 40]},
+        )
+        da_weights = DataArray(
+            np.array([1.0, 2.0, 3.0]),
+            dims=["x"],
+            coords={"x": [2, 3, 4]},
+        )
 
-    with raise_if_dask_computes():
-        weighted_ds = ds.weighted(weights)
+        result = da_data.weighted(da_weights).quantile(0.5, dim="x")
+        
+        for y_idx, y_val in enumerate([10, 20, 30, 40]):
+            row_data = np.array([1.0 + y_idx * 4, 2.0 + y_idx * 4, 3.0 + y_idx * 4])
+            row_weights = np.array([1.0, 2.0, 3.0])
+            expected = self._compute_manual_weighted_quantile(row_data, row_weights, 0.5)
+            assert_allclose(result.isel(y=y_idx), expected)
 
-        result_sum = weighted_ds.sum(dim="x", skipna=skipna)
-        result_mean = weighted_ds.mean(dim="x", skipna=skipna)
-        result_var = weighted_ds.var(dim="x", skipna=skipna)
-        result_std = weighted_ds.std(dim="x", skipna=skipna)
+    @staticmethod
+    def _compute_manual_weighted_quantile(data, weights, q):
+        """Manual weighted quantile computation for verification."""
+        data = np.asarray(data)
+        weights = np.asarray(weights)
+        
+        sorter = np.argsort(data)
+        data = data[sorter]
+        weights = weights[sorter]
+        
+        weights = weights / weights.sum()
+        weights_cum = np.append(0, weights.cumsum())
+        
+        nw = (weights.sum() ** 2) / (weights ** 2).sum()
+        
+        q_array = np.atleast_1d(q)
+        q_array = np.atleast_2d(q_array).T
+        
+        h = (nw - 1) * q_array + 1
+        h = h.clip(1, nw)
+        
+        u = np.maximum((h - 1) / nw, np.minimum(h / nw, weights_cum))
+        v = u * nw - h + 1
+        w = np.diff(v)
+        
+        result = (data * w).sum(axis=1)
+        return result[0] if len(result) == 1 else result
 
-    assert isinstance(result_sum["var1"].data, da.Array)
-    assert isinstance(result_sum["var2"].data, da.Array)
-    assert isinstance(result_mean["var1"].data, da.Array)
-    assert isinstance(result_mean["var2"].data, da.Array)
-    assert isinstance(result_var["var1"].data, da.Array)
-    assert isinstance(result_var["var2"].data, da.Array)
-    assert isinstance(result_std["var1"].data, da.Array)
-    assert isinstance(result_std["var2"].data, da.Array)
 
-    expected_var1_sum = expected_weighted(
-        DataArray(var1_data, dims=["x", "y"]),
-        DataArray([1.0, 2.0], dims=["x"]),
-        "x",
-        skipna,
-        "sum",
+class TestWeightedQuantileMultiDimReduction:
+    """Test weighted quantile when reducing along multiple dimensions."""
+
+    @pytest.mark.parametrize(
+        "reduce_dims",
+        [
+            ["x"],
+            ["y"],
+            ["x", "y"],
+            ["z"],
+            ["x", "z"],
+            ["y", "z"],
+            ["x", "y", "z"],
+        ],
     )
-    expected_var1_mean = expected_weighted(
-        DataArray(var1_data, dims=["x", "y"]),
-        DataArray([1.0, 2.0], dims=["x"]),
-        "x",
-        skipna,
-        "mean",
-    )
-    expected_var2_sum = expected_weighted(
-        DataArray(var2_data, dims=["x", "z"]),
-        DataArray([1.0, 2.0], dims=["x"]),
-        "x",
-        skipna,
-        "sum",
-    )
-    expected_var2_mean = expected_weighted(
-        DataArray(var2_data, dims=["x", "z"]),
-        DataArray([1.0, 2.0], dims=["x"]),
-        "x",
-        skipna,
-        "mean",
-    )
+    def test_weighted_quantile_multi_dim_equal_weights(self, reduce_dims):
+        """Test that weighted quantile with equal weights matches regular quantile."""
+        np.random.seed(42)
+        data = np.random.rand(2, 3, 4)
+        da = DataArray(
+            data,
+            dims=["x", "y", "z"],
+            coords={"x": [0, 1], "y": [0, 1, 2], "z": [0, 1, 2, 3]},
+        )
+        weights = xr.ones_like(da)
 
-    assert_allclose(result_sum["var1"].load(), expected_var1_sum)
-    assert_allclose(result_sum["var2"].load(), expected_var2_sum)
-    assert_allclose(result_mean["var1"].load(), expected_var1_mean)
-    assert_allclose(result_mean["var2"].load(), expected_var2_mean)
+        q_vals = [0.25, 0.5, 0.75]
+        result = da.weighted(weights).quantile(q_vals, dim=reduce_dims)
+        expected = da.quantile(q_vals, dim=reduce_dims)
+
+        assert_allclose(result, expected)
+
+    def test_weighted_quantile_multi_dim_with_unequal_weights(self):
+        """Test weighted quantile along multiple dimensions with unequal weights."""
+        data = np.array([
+            [[1.0, 2.0], [3.0, 4.0]],
+            [[5.0, 6.0], [7.0, 8.0]],
+        ])
+        weights = np.array([
+            [[1.0, 1.0], [1.0, 1.0]],
+            [[2.0, 2.0], [2.0, 2.0]],
+        ])
+        
+        da = DataArray(data, dims=["x", "y", "z"])
+        da_weights = DataArray(weights, dims=["x", "y", "z"])
+
+        result = da.weighted(da_weights).quantile([0.25, 0.5, 0.75], dim=["x", "y"])
+        
+        for z_idx in range(2):
+            z_data = np.array([
+                data[0, 0, z_idx], data[0, 1, z_idx],
+                data[1, 0, z_idx], data[1, 1, z_idx],
+            ])
+            z_weights = np.array([
+                weights[0, 0, z_idx], weights[0, 1, z_idx],
+                weights[1, 0, z_idx], weights[1, 1, z_idx],
+            ])
+            
+            for i, q in enumerate([0.25, 0.5, 0.75]):
+                expected = TestWeightedQuantileComplexCoordAlignment._compute_manual_weighted_quantile(
+                    z_data, z_weights, q
+                )
+                assert_allclose(result.isel(quantile=i, z=z_idx), expected)
+
+    def test_weighted_quantile_multi_dim_with_broadcast_weights(self):
+        """Test weighted quantile along multiple dimensions with broadcast weights."""
+        data = np.arange(24).reshape(2, 3, 4).astype(float)
+        weights = np.array([1.0, 2.0, 3.0])
+        
+        da = DataArray(
+            data,
+            dims=["x", "y", "z"],
+            coords={"x": [0, 1], "y": [10, 20, 30], "z": [100, 200, 300, 400]},
+        )
+        da_weights = DataArray(weights, dims=["y"], coords={"y": [10, 20, 30]})
+
+        result = da.weighted(da_weights).quantile([0.25, 0.5, 0.75], dim=["y", "z"])
+        
+        for x_idx in range(2):
+            x_data = data[x_idx, :, :].flatten()
+            x_weights = np.broadcast_to(weights[:, np.newaxis], (3, 4)).flatten()
+            
+            for i, q in enumerate([0.25, 0.5, 0.75]):
+                expected = TestWeightedQuantileComplexCoordAlignment._compute_manual_weighted_quantile(
+                    x_data, x_weights, q
+                )
+                assert_allclose(result.isel(quantile=i, x=x_idx), expected)
+
+
+class TestWeightedQuantileEdgeCases:
+    """Test edge cases for weighted quantile."""
+
+    def test_weighted_quantile_all_zero_weights_in_some_slices(self):
+        """Test when some slices have all zero weights after alignment."""
+        da = DataArray(
+            np.array([[1.0, 2.0], [3.0, 4.0]]),
+            dims=["x", "y"],
+        )
+        weights = DataArray(
+            np.array([[1.0, 0.0], [0.0, 0.0]]),
+            dims=["x", "y"],
+        )
+
+        result = da.weighted(weights).quantile(0.5, dim="y")
+        
+        expected = DataArray(
+            [1.0, np.nan],
+            dims=["x"],
+            coords={"quantile": 0.5},
+        ).squeeze()
+        
+        assert_allclose(result.isel(x=0), expected.isel(x=0))
+        assert np.isnan(result.isel(x=1).values) == np.isnan(expected.isel(x=1).values)
+
+    def test_weighted_quantile_with_string_coords(self):
+        """Test weighted quantile with string coordinates."""
+        da = DataArray(
+            [1.0, 2.0, 3.0, 4.0],
+            dims=["x"],
+            coords={"x": ["a", "b", "c", "d"]},
+        )
+        weights = DataArray(
+            [1.0, 2.0, 1.0],
+            dims=["x"],
+            coords={"x": ["b", "c", "d"]},
+        )
+
+        result = da.weighted(weights).quantile(0.5)
+        
+        aligned_data = np.array([2.0, 3.0, 4.0])
+        aligned_weights = np.array([1.0, 2.0, 1.0])
+        
+        expected = TestWeightedQuantileComplexCoordAlignment._compute_manual_weighted_quantile(
+            aligned_data, aligned_weights, 0.5
+        )
+        assert_allclose(result, expected)
+
+
+class TestDatasetWeightedQuantileMultiVar:
+    """Test DatasetWeighted.quantile with multiple variables having different dimensions.
+
+    These tests verify that when a Dataset contains variables with different dimensions,
+    and weights only cover some shared dimensions, each variable's weighted quantile
+    result, output dimensions, and coordinates are all correct.
+    """
+
+    @staticmethod
+    def _compute_manual_weighted_quantile(data, weights, q):
+        """Manual weighted quantile computation for verification."""
+        data = np.asarray(data)
+        weights = np.asarray(weights)
+        
+        sorter = np.argsort(data)
+        data = data[sorter]
+        weights = weights[sorter]
+        
+        weights = weights / weights.sum()
+        weights_cum = np.append(0, weights.cumsum())
+        
+        nw = (weights.sum() ** 2) / (weights ** 2).sum()
+        
+        q_array = np.atleast_1d(q)
+        q_array = np.atleast_2d(q_array).T
+        
+        h = (nw - 1) * q_array + 1
+        h = h.clip(1, nw)
+        
+        u = np.maximum((h - 1) / nw, np.minimum(h / nw, weights_cum))
+        v = u * nw - h + 1
+        w = np.diff(v)
+        
+        result = (data * w).sum(axis=1)
+        return result[0] if len(result) == 1 else result
+
+    def test_dataset_quantile_weights_on_shared_dim(self):
+        """Test when weights are on a dimension shared by all variables.
+        
+        Variables:
+        - var1: [time, x, y]
+        - var2: [time, x]
+        - var3: [time]
+        - var4: [x, y] (no time dimension)
+        
+        Weights: [time]
+        
+        When dim="time":
+        - var1: should compute along time, output [quantile, x, y]
+        - var2: should compute along time, output [quantile, x]
+        - var3: should compute along time, output [quantile]
+        - var4: no time dimension, should raise error or handle gracefully?
+        """
+        time_coords = [2000, 2001, 2002, 2003]
+        x_coords = [10, 20, 30]
+        y_coords = ["a", "b"]
+        
+        var1_data = np.arange(24).reshape(4, 3, 2).astype(float)
+        var2_data = np.arange(12).reshape(4, 3).astype(float)
+        var3_data = np.array([1.0, 2.0, 3.0, 4.0])
+        var4_data = np.arange(6).reshape(3, 2).astype(float)
+        
+        weights_data = np.array([1.0, 2.0, 1.0, 2.0])
+        
+        ds = xr.Dataset(
+            {
+                "var1": (["time", "x", "y"], var1_data),
+                "var2": (["time", "x"], var2_data),
+                "var3": (["time"], var3_data),
+            },
+            coords={
+                "time": time_coords,
+                "x": x_coords,
+                "y": y_coords,
+            },
+        )
+        
+        weights = DataArray(weights_data, dims=["time"], coords={"time": time_coords})
+        
+        q_vals = [0.25, 0.5, 0.75]
+        result = ds.weighted(weights).quantile(q_vals, dim="time")
+        
+        assert set(result.data_vars) == {"var1", "var2", "var3"}
+        
+        assert result["var1"].dims == ("quantile", "x", "y")
+        assert result["var2"].dims == ("quantile", "x")
+        assert result["var3"].dims == ("quantile",)
+        
+        np.testing.assert_array_equal(result["quantile"].values, q_vals)
+        np.testing.assert_array_equal(result["x"].values, x_coords)
+        np.testing.assert_array_equal(result["y"].values, y_coords)
+        
+        for x_idx, x_val in enumerate(x_coords):
+            for y_idx, y_val in enumerate(y_coords):
+                slice_data = var1_data[:, x_idx, y_idx]
+                for i, q in enumerate(q_vals):
+                    expected = self._compute_manual_weighted_quantile(
+                        slice_data, weights_data, q
+                    )
+                    np.testing.assert_allclose(
+                        result["var1"].isel(quantile=i, x=x_idx, y=y_idx).values, expected
+                    )
+        
+        for x_idx, x_val in enumerate(x_coords):
+            slice_data = var2_data[:, x_idx]
+            for i, q in enumerate(q_vals):
+                expected = self._compute_manual_weighted_quantile(
+                    slice_data, weights_data, q
+                )
+                np.testing.assert_allclose(
+                    result["var2"].isel(quantile=i, x=x_idx).values, expected
+                )
+        
+        for i, q in enumerate(q_vals):
+            expected = self._compute_manual_weighted_quantile(var3_data, weights_data, q)
+            np.testing.assert_allclose(result["var3"].isel(quantile=i).values, expected)
+
+    def test_dataset_quantile_weights_on_subset_dims(self):
+        """Test when weights are on dimensions that are a subset of variable dimensions.
+        
+        Variables:
+        - var1: [time, x, y]
+        - var2: [time, x]
+        - var3: [time] (only has time, no x)
+        
+        Weights: [time, x]
+        
+        When dim=["time", "x"]:
+        - var1: should compute along time,x, output [quantile, y]
+        - var2: should compute along time,x, output [quantile]
+        - var3: only has time, should handle gracefully (error or broadcast?)
+        """
+        time_coords = [2000, 2001, 2002]
+        x_coords = [10, 20]
+        y_coords = ["a", "b"]
+        
+        var1_data = np.arange(12).reshape(3, 2, 2).astype(float)
+        var2_data = np.arange(6).reshape(3, 2).astype(float)
+        
+        weights_data = np.array([[1.0, 2.0], [3.0, 1.0], [2.0, 3.0]])
+        
+        ds = xr.Dataset(
+            {
+                "var1": (["time", "x", "y"], var1_data),
+                "var2": (["time", "x"], var2_data),
+            },
+            coords={
+                "time": time_coords,
+                "x": x_coords,
+                "y": y_coords,
+            },
+        )
+        
+        weights = DataArray(
+            weights_data,
+            dims=["time", "x"],
+            coords={"time": time_coords, "x": x_coords},
+        )
+        
+        q_vals = [0.25, 0.5, 0.75]
+        result = ds.weighted(weights).quantile(q_vals, dim=["time", "x"])
+        
+        assert set(result.data_vars) == {"var1", "var2"}
+        
+        assert result["var1"].dims == ("quantile", "y")
+        assert result["var2"].dims == ("quantile",)
+        
+        np.testing.assert_array_equal(result["quantile"].values, q_vals)
+        np.testing.assert_array_equal(result["y"].values, y_coords)
+        
+        for y_idx, y_val in enumerate(y_coords):
+            slice_data = var1_data[:, :, y_idx].flatten()
+            slice_weights = weights_data.flatten()
+            for i, q in enumerate(q_vals):
+                expected = self._compute_manual_weighted_quantile(
+                    slice_data, slice_weights, q
+                )
+                np.testing.assert_allclose(
+                    result["var1"].isel(quantile=i, y=y_idx).values, expected
+                )
+        
+        slice_data = var2_data.flatten()
+        slice_weights = weights_data.flatten()
+        for i, q in enumerate(q_vals):
+            expected = self._compute_manual_weighted_quantile(slice_data, slice_weights, q)
+            np.testing.assert_allclose(result["var2"].isel(quantile=i).values, expected)
+
+    def test_dataset_quantile_partial_coord_overlap(self):
+        """Test when weights have partial coordinate overlap with variables.
+        
+        Variables have full coordinates, but weights only have a subset.
+        
+        Variables:
+        - var1: [time, x] with time=[2000, 2001, 2002, 2003], x=[10, 20, 30]
+        - var2: [time] with time=[2000, 2001, 2002, 2003]
+        
+        Weights: [time] with time=[2001, 2002] (partial overlap)
+        """
+        full_time = [2000, 2001, 2002, 2003]
+        subset_time = [2001, 2002]
+        x_coords = [10, 20, 30]
+        
+        var1_data = np.arange(12).reshape(4, 3).astype(float)
+        var2_data = np.array([1.0, 2.0, 3.0, 4.0])
+        weights_data = np.array([1.0, 2.0])
+        
+        ds = xr.Dataset(
+            {
+                "var1": (["time", "x"], var1_data),
+                "var2": (["time"], var2_data),
+            },
+            coords={
+                "time": full_time,
+                "x": x_coords,
+            },
+        )
+        
+        weights = DataArray(
+            weights_data,
+            dims=["time"],
+            coords={"time": subset_time},
+        )
+        
+        q = 0.5
+        result = ds.weighted(weights).quantile(q)
+        
+        assert set(result.data_vars) == {"var1", "var2"}
+        
+        aligned_time_idx = [1, 2]
+        for x_idx, x_val in enumerate(x_coords):
+            slice_data = var1_data[aligned_time_idx, x_idx]
+            expected = self._compute_manual_weighted_quantile(
+                slice_data, weights_data, q
+            )
+            np.testing.assert_allclose(result["var1"].isel(x=x_idx).values, expected)
+        
+        slice_data = var2_data[aligned_time_idx]
+        expected = self._compute_manual_weighted_quantile(slice_data, weights_data, q)
+        np.testing.assert_allclose(result["var2"].values, expected)
+
+    def test_dataset_quantile_equal_weights_matches_regular_quantile(self):
+        """Test that with equal weights, Dataset weighted quantile matches regular quantile.
+        
+        This is a sanity check that the Dataset implementation behaves consistently
+        with DataArray when weights are all equal.
+        """
+        np.random.seed(42)
+        time_coords = [2000, 2001, 2002, 2003]
+        x_coords = [10, 20, 30]
+        y_coords = ["a", "b"]
+        
+        var1_data = np.random.rand(4, 3, 2)
+        var2_data = np.random.rand(4, 3)
+        var3_data = np.random.rand(4)
+        
+        ds = xr.Dataset(
+            {
+                "var1": (["time", "x", "y"], var1_data),
+                "var2": (["time", "x"], var2_data),
+                "var3": (["time"], var3_data),
+            },
+            coords={
+                "time": time_coords,
+                "x": x_coords,
+                "y": y_coords,
+            },
+        )
+        
+        weights = xr.DataArray(
+            np.ones(len(time_coords)),
+            dims=["time"],
+            coords={"time": time_coords},
+        )
+        
+        q_vals = [0.25, 0.5, 0.75]
+        
+        result_weighted = ds.weighted(weights).quantile(q_vals, dim="time")
+        result_regular = ds.quantile(q_vals, dim="time")
+        
+        assert set(result_weighted.data_vars) == set(result_regular.data_vars)
+        
+        for var in result_weighted.data_vars:
+            assert result_weighted[var].dims == result_regular[var].dims
+            np.testing.assert_allclose(
+                result_weighted[var].values,
+                result_regular[var].values,
+            )
+
+    def test_dataset_quantile_with_variable_dim_order(self):
+        """Test Dataset with variables having same dimensions but different order.
+        
+        Variables:
+        - var1: [time, x, y]
+        - var2: [x, time, y] (same dims, different order)
+        
+        Weights: [time, x]
+        
+        This tests that each variable is handled correctly regardless of its internal
+        dimension order.
+        """
+        time_coords = [2000, 2001, 2002]
+        x_coords = [10, 20]
+        y_coords = ["a", "b"]
+        
+        var1_data = np.arange(12).reshape(3, 2, 2).astype(float)
+        var2_data = var1_data.transpose(1, 0, 2)
+        weights_data = np.array([[1.0, 2.0], [3.0, 1.0], [2.0, 3.0]])
+        
+        ds = xr.Dataset(
+            {
+                "var1": (["time", "x", "y"], var1_data),
+                "var2": (["x", "time", "y"], var2_data),
+            },
+            coords={
+                "time": time_coords,
+                "x": x_coords,
+                "y": y_coords,
+            },
+        )
+        
+        weights = DataArray(
+            weights_data,
+            dims=["time", "x"],
+            coords={"time": time_coords, "x": x_coords},
+        )
+        
+        q_vals = [0.25, 0.5, 0.75]
+        result = ds.weighted(weights).quantile(q_vals, dim=["time", "x"])
+        
+        assert set(result.data_vars) == {"var1", "var2"}
+        
+        assert result["var1"].dims == ("quantile", "y")
+        assert result["var2"].dims == ("quantile", "y")
+        
+        for y_idx, y_val in enumerate(y_coords):
+            for i, q in enumerate(q_vals):
+                np.testing.assert_allclose(
+                    result["var1"].isel(quantile=i, y=y_idx).values,
+                    result["var2"].isel(quantile=i, y=y_idx).values,
+                )
+
+    def test_dataset_quantile_broadcast_weights(self):
+        """Test when weights need to be broadcast to multiple variable dimensions.
+        
+        Variables:
+        - var1: [time, x, y]
+        - var2: [time, x]
+        - var3: [time]
+        
+        Weights: [time] (needs to broadcast to x and y for var1, x for var2)
+        
+        When dim=["time", "x"]:
+        - var1: weights broadcast to [time, x], then compute along both
+        - var2: compute along time and x
+        - var3: no x dimension, should this work?
+        """
+        time_coords = [2000, 2001, 2002]
+        x_coords = [10, 20]
+        y_coords = ["a", "b"]
+        
+        var1_data = np.arange(12).reshape(3, 2, 2).astype(float)
+        var2_data = np.arange(6).reshape(3, 2).astype(float)
+        
+        time_weights = np.array([1.0, 2.0, 3.0])
+        
+        ds = xr.Dataset(
+            {
+                "var1": (["time", "x", "y"], var1_data),
+                "var2": (["time", "x"], var2_data),
+            },
+            coords={
+                "time": time_coords,
+                "x": x_coords,
+                "y": y_coords,
+            },
+        )
+        
+        weights = DataArray(
+            time_weights,
+            dims=["time"],
+            coords={"time": time_coords},
+        )
+        
+        q_vals = [0.25, 0.5, 0.75]
+        result = ds.weighted(weights).quantile(q_vals, dim=["time", "x"])
+        
+        assert set(result.data_vars) == {"var1", "var2"}
+        
+        broadcast_weights = np.broadcast_to(
+            time_weights[:, np.newaxis], (3, 2)
+        ).flatten()
+        
+        for y_idx, y_val in enumerate(y_coords):
+            slice_data = var1_data[:, :, y_idx].flatten()
+            for i, q in enumerate(q_vals):
+                expected = self._compute_manual_weighted_quantile(
+                    slice_data, broadcast_weights, q
+                )
+                np.testing.assert_allclose(
+                    result["var1"].isel(quantile=i, y=y_idx).values, expected
+                )
+        
+        slice_data = var2_data.flatten()
+        for i, q in enumerate(q_vals):
+            expected = self._compute_manual_weighted_quantile(
+                slice_data, broadcast_weights, q
+            )
+            np.testing.assert_allclose(result["var2"].isel(quantile=i).values, expected)

@@ -8,7 +8,7 @@ from numpy.typing import ArrayLike
 
 from xarray.computation.apply_ufunc import apply_ufunc
 from xarray.computation.computation import dot
-from xarray.core import duck_array_ops
+from xarray.core import duck_array_ops, utils
 from xarray.core.types import Dims, T_DataArray, T_Xarray
 from xarray.namedarray.utils import is_duck_dask_array
 from xarray.structure.alignment import align, broadcast
@@ -195,7 +195,11 @@ class Weighted(Generic[T_Xarray]):
     def _check_dim(self, dim: Dims):
         """raise an error if any dimension is missing"""
 
-        dims = self._normalize_dim_as_list(dim)
+        dims: list[Hashable]
+        if isinstance(dim, str) or not isinstance(dim, Iterable):
+            dims = [dim] if dim else []
+        else:
+            dims = list(dim)
         all_dims = set(self.obj.dims).union(set(self.weights.dims))
         missing_dims = set(dims) - all_dims
         if missing_dims:
@@ -204,63 +208,15 @@ class Weighted(Generic[T_Xarray]):
             )
 
     @staticmethod
-    def _normalize_dim_as_list(dim: Dims) -> list[Hashable]:
-        """Normalize dim parameter to a list.
-
-        - None -> []
-        - Scalar (str or non-iterable) -> [dim]
-        - Iterable -> list(dim)
-
-        This is used for dimension validation and for operations that need
-        an explicit list of dimensions.
-        """
-        if isinstance(dim, str) or not isinstance(dim, Iterable):
-            return [dim] if dim else []
-        else:
-            return list(dim)
-
-    def _align_and_broadcast_weights(
-        self, da: T_DataArray
-    ) -> tuple[T_DataArray, T_DataArray]:
-        """Align and broadcast data with weights.
-
-        This is used by operations that need arrays with the same shape
-        (e.g., quantile using apply_ufunc).
-
-        Steps:
-        1. Align using inner join to avoid introducing NaN to weights
-        2. Broadcast to ensure same shape
-
-        See Also
-        --------
-        https://github.com/pydata/xarray/issues/6304
-        """
-        # TODO: use broadcast(..., join="inner") once available
-        da, weights = align(da, self.weights, join="inner")
-        da, weights = broadcast(da, weights)
-        return da, weights
-
-    @staticmethod
-    def _resolve_skipna(da: T_DataArray, skipna: bool | None) -> bool:
-        """Resolve skipna parameter based on data type.
-
-        For float/complex/object dtypes, skipna defaults to True if None.
-        For other dtypes, skipna defaults to False if None.
-        """
-        if skipna is None:
-            return da.dtype.kind in "cfO"
-        return skipna
-
-    def _weighted_dot(
-        self,
+    def _reduce(
         da: T_DataArray,
         weights: T_DataArray,
         dim: Dims = None,
         skipna: bool | None = None,
     ) -> T_DataArray:
-        """Compute weighted dot product: equivalent to (da * weights).sum(dim, skipna)
+        """reduce using dot; equivalent to (da * weights).sum(dim, skipna)
 
-        This is the core weighted reduction operation used by sum, mean, var, etc.
+        for internal use only
         """
 
         # need to infer dims as we use `dot`
@@ -268,7 +224,7 @@ class Weighted(Generic[T_Xarray]):
             dim = ...
 
         # need to mask invalid values in da, as `dot` does not implement skipna
-        if self._resolve_skipna(da, skipna):
+        if skipna or (skipna is None and da.dtype.kind in "cfO"):
             da = da.fillna(0.0)
 
         # `dot` does not broadcast arrays, so this avoids creating a large
@@ -284,14 +240,14 @@ class Weighted(Generic[T_Xarray]):
         # bool -> int, because ``xr.dot([True, True], [True, True])`` -> True
         # (and not 2); GH4074
         if self.weights.dtype == bool:
-            sum_of_weights = self._weighted_dot(
+            sum_of_weights = self._reduce(
                 mask,
                 duck_array_ops.astype(self.weights, dtype=int),
                 dim=dim,
                 skipna=False,
             )
         else:
-            sum_of_weights = self._weighted_dot(mask, self.weights, dim=dim, skipna=False)
+            sum_of_weights = self._reduce(mask, self.weights, dim=dim, skipna=False)
 
         # 0-weights are not valid
         valid_weights = sum_of_weights != 0.0
@@ -306,13 +262,11 @@ class Weighted(Generic[T_Xarray]):
     ) -> T_DataArray:
         """Reduce a DataArray by a weighted ``sum_of_squares`` along some dimension(s)."""
 
-        # Use internal method directly instead of creating a new Weighted object
-        mean_val = self._weighted_mean(da, dim=dim, skipna=skipna)
-        demeaned = da - mean_val
+        demeaned = da - da.weighted(self.weights).mean(dim=dim)
 
         # TODO: unsure why mypy complains about these being DataArray return types
         # rather than T_DataArray?
-        return self._weighted_dot((demeaned**2), self.weights, dim=dim, skipna=skipna)  # type: ignore[return-value]
+        return self._reduce((demeaned**2), self.weights, dim=dim, skipna=skipna)  # type: ignore[return-value]
 
     def _weighted_sum(
         self,
@@ -322,39 +276,7 @@ class Weighted(Generic[T_Xarray]):
     ) -> T_DataArray:
         """Reduce a DataArray by a weighted ``sum`` along some dimension(s)."""
 
-        return self._weighted_dot(da, self.weights, dim=dim, skipna=skipna)  # type: ignore[return-value]
-
-    def _weighted_ratio(
-        self,
-        da: T_DataArray,
-        numerator_func,
-        dim: Dims = None,
-        skipna: bool | None = None,
-    ) -> T_DataArray:
-        """Compute weighted ratio: numerator / sum_of_weights.
-
-        This is a common pattern used by mean (weighted_sum / sum_of_weights)
-        and var (sum_of_squares / sum_of_weights).
-
-        Parameters
-        ----------
-        da : DataArray
-            The data array to compute on.
-        numerator_func : callable
-            A function that computes the numerator. Signature: (da, dim, skipna) -> DataArray
-        dim : Dims, optional
-            Dimensions over which to compute.
-        skipna : bool or None, optional
-            Whether to skip NaN values.
-
-        Returns
-        -------
-        DataArray
-            The result of numerator / sum_of_weights.
-        """
-        numerator = numerator_func(da, dim=dim, skipna=skipna)
-        denominator = self._sum_of_weights(da, dim=dim)
-        return numerator / denominator
+        return self._reduce(da, self.weights, dim=dim, skipna=skipna)  # type: ignore[return-value]
 
     def _weighted_mean(
         self,
@@ -364,7 +286,11 @@ class Weighted(Generic[T_Xarray]):
     ) -> T_DataArray:
         """Reduce a DataArray by a weighted ``mean`` along some dimension(s)."""
 
-        return self._weighted_ratio(da, self._weighted_sum, dim=dim, skipna=skipna)
+        weighted_sum = self._weighted_sum(da, dim=dim, skipna=skipna)
+
+        sum_of_weights = self._sum_of_weights(da, dim=dim)
+
+        return weighted_sum / sum_of_weights
 
     def _weighted_var(
         self,
@@ -374,7 +300,11 @@ class Weighted(Generic[T_Xarray]):
     ) -> T_DataArray:
         """Reduce a DataArray by a weighted ``var`` along some dimension(s)."""
 
-        return self._weighted_ratio(da, self._sum_of_squares, dim=dim, skipna=skipna)
+        sum_of_squares = self._sum_of_squares(da, dim=dim, skipna=skipna)
+
+        sum_of_weights = self._sum_of_weights(da, dim=dim)
+
+        return sum_of_squares / sum_of_weights
 
     def _weighted_std(
         self,
@@ -472,7 +402,8 @@ class Weighted(Generic[T_Xarray]):
             # Apply the weights
             return (data * w).sum(axis=1)
 
-        skipna = self._resolve_skipna(da, skipna)
+        if skipna is None and da.dtype.kind in "cfO":
+            skipna = True
 
         q = np.atleast_1d(np.asarray(q, dtype=np.float64))
 
@@ -482,14 +413,25 @@ class Weighted(Generic[T_Xarray]):
         if np.any((q < 0) | (q > 1)):
             raise ValueError("q values must be between 0 and 1")
 
-        # Normalize dim: None -> da.dims, then to list
         if dim is None:
             dim = da.dims
-        dim = self._normalize_dim_as_list(dim)
+
+        if utils.is_scalar(dim):
+            dim = [dim]
+
+        # To satisfy mypy
         dim = cast(Sequence, dim)
 
-        # Align and broadcast to ensure same shape for apply_ufunc
-        da, weights = self._align_and_broadcast_weights(da)
+        # need to align *and* broadcast
+        # - `_weighted_quantile_1d` requires arrays with the same shape
+        # - broadcast does an outer join, which can introduce NaN to weights
+        # - therefore we first need to do align(..., join="inner")
+
+        # TODO: use broadcast(..., join="inner") once available
+        # see https://github.com/pydata/xarray/issues/6304
+
+        da, weights = align(da, self.weights, join="inner")
+        da, weights = broadcast(da, weights)
 
         result = apply_ufunc(
             _weighted_quantile_1d,
@@ -509,10 +451,6 @@ class Weighted(Generic[T_Xarray]):
         return result
 
     def _implementation(self, func, dim, **kwargs):
-        self._check_dim(dim)
-        return self._apply_func(func, dim, **kwargs)
-
-    def _apply_func(self, func, dim, **kwargs):
         raise NotImplementedError("Use `Dataset.weighted` or `DataArray.weighted`")
 
     def sum_of_weights(
@@ -601,14 +539,17 @@ class Weighted(Generic[T_Xarray]):
 
 
 class DataArrayWeighted(Weighted["DataArray"]):
-    def _apply_func(self, func, dim, **kwargs) -> DataArray:
+    def _implementation(self, func, dim, **kwargs) -> DataArray:
+        self._check_dim(dim)
+
         dataset = self.obj._to_temp_dataset()
         dataset = dataset.map(func, dim=dim, **kwargs)
         return self.obj._from_temp_dataset(dataset)
 
 
 class DatasetWeighted(Weighted["Dataset"]):
-    def _apply_func(self, func, dim, **kwargs) -> Dataset:
+    def _implementation(self, func, dim, **kwargs) -> Dataset:
+        self._check_dim(dim)
         return self.obj.map(func, dim=dim, **kwargs)
 
 
